@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Purchasing Orders Chatbot</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        .chat-container {
+            max-height: 500px;
+            overflow-y: auto;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            padding: 15px;
+            margin-bottom: 20px;
+        }
+        .user-message {
+            background-color: #e3f2fd;
+            padding: 10px;
+            border-radius: 5px;
+            margin-bottom: 10px;
+            max-width: 80%;
+            margin-left: auto;
+        }
+        .bot-message {
+            background-color: #f8f9fa;
+            padding: 10px;
+            border-radius: 5px;
+            margin-bottom: 10px;
+            max-width: 80%;
+        }
+        .context-item {
+            font-size: 0.9em;
+            color: #6c757d;
+            margin-bottom: 5px;
+            padding-left: 10px;
+            border-left: 3px solid #dee2e6;
+        }
+        .typing-indicator {
+            color: #6c757d;
+            font-style: italic;
+        }
+        .suggested-question {
+            cursor: pointer;
+            margin: 5px;
+            padding: 5px 10px;
+            background-color: #f1f1f1;
+            border-radius: 15px;
+            display: inline-block;
+        }
+        .suggested-question:hover {
+            background-color: #e2e2e2;
+        }
+    </style>
+</head>
+<body>
+    <div class="container mt-4">
+        <h1 class="text-center mb-4">Purchasing Orders Chatbot</h1>
+        
+        <div class="row mb-3">
+            <div class="col-md-6">
+                <select class="form-select" id="filterVendor">
+                    <option value="">All Vendors</option>
+                </select>
+            </div>
+            <div class="col-md-6">
+                <select class="form-select" id="filterStatus">
+                    <option value="">All Statuses</option>
+                    <option value="On Time">On Time</option>
+                    <option value="Minor Delay">Minor Delay</option>
+                    <option value="Major Delay">Major Delay</option>
+                </select>
+            </div>
+        </div>
+        
+        <div class="row">
+            <div class="col-md-8 mx-auto">
+                <div class="chat-container" id="chatContainer">
+                    <div class="bot-message">
+                        Welcome to the Purchasing Orders Chatbot! Ask me anything about PO data, vendors, delays, etc.
+                        <div class="mt-2">
+                            <div class="suggested-question" onclick="askSuggestedQuestion(this)">Show orders with major delays</div>
+                            <div class="suggested-question" onclick="askSuggestedQuestion(this)">Which vendor has the most delays?</div>
+                            <div class="suggested-question" onclick="askSuggestedQuestion(this)">What's our average order quantity?</div>
+                        </div>
+                    </div>
+                </div>
+                
+                <form id="chatForm">
+                    <div class="input-group mb-3">
+                        <input type="text" class="form-control" id="queryInput" placeholder="Ask about purchasing orders..." required>
+                        <button class="btn btn-primary" type="submit">Send</button>
+                    </div>
+                </form>
+                
+                <div class="card mt-4" id="contextCard" style="display: none;">
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <h5 class="card-title mb-0">Retrieved Context</h5>
+                        <button class="btn btn-sm btn-outline-secondary" onclick="toggleContext()">Toggle</button>
+                    </div>
+                    <div class="card-body" id="contextBody" style="display: none;">
+                        <!-- Context items will be added here -->
+                    </div>
+                </div>
+                
+                <div class="card mt-4">
+                    <div class="card-header">
+                        <h5 class="card-title">PO Analytics</h5>
+                    </div>
+                    <div class="card-body">
+                        <ul class="nav nav-tabs" id="analyticsTabs" role="tablist">
+                            <li class="nav-item" role="presentation">
+                                <button class="nav-link active" id="delays-tab" data-bs-toggle="tab" data-bs-target="#delays" type="button">Delays by Vendor</button>
+                            </li>
+                            <li class="nav-item" role="presentation">
+                                <button class="nav-link" id="volumes-tab" data-bs-toggle="tab" data-bs-target="#volumes" type="button">Monthly Volumes</button>
+                            </li>
+                        </ul>
+                        <div class="tab-content p-3 border border-top-0 rounded-bottom">
+                            <div class="tab-pane fade show active" id="delays" role="tabpanel">
+                                <canvas id="delaysChart" height="300"></canvas>
+                            </div>
+                            <div class="tab-pane fade" id="volumes" role="tabpanel">
+                                <canvas id="volumesChart" height="300"></canvas>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+        // Global variables
+        let sessionId = Date.now().toString();
+        let delaysChart = null;
+        let volumesChart = null;
+        
+        // Initialize on DOM load
+        document.addEventListener('DOMContentLoaded', function() {
+            // Set up session
+            if (!localStorage.getItem('po_chat_session')) {
+                localStorage.setItem('po_chat_session', sessionId);
+            } else {
+                sessionId = localStorage.getItem('po_chat_session');
+            }
+            
+            // Load analytics
+            loadAnalytics();
+            
+            // Populate vendor filter
+            fetch('/api/analytics/delays')
+                .then(response => response.json())
+                .then(data => {
+                    const vendorSelect = document.getElementById('filterVendor');
+                    data.labels.forEach(vendor => {
+                        const option = document.createElement('option');
+                        option.value = vendor;
+                        option.textContent = vendor;
+                        vendorSelect.appendChild(option);
+                    });
+                });
+        });
+        
+        // Load analytics data
+        function loadAnalytics() {
+            // Delays chart
+            fetch('/api/analytics/delays')
+                .then(response => response.json())
+                .then(data => {
+                    renderDelaysChart(data);
+                });
+            
+            // Volumes chart
+            fetch('/api/analytics/volumes')
+                .then(response => response.json())
+                .then(data => {
+                    renderVolumesChart(data);
+                });
+        }
+        
+        // Render charts
+        function renderDelaysChart(data) {
+            const ctx = document.getElementById('delaysChart').getContext('2d');
+            if (delaysChart) {
+                delaysChart.destroy();
+            }
+            
+            delaysChart = new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: data.labels,
+                    datasets: [{
+                        label: 'Average Delay Days',
+                        data: data.values,
+                        backgroundColor: 'rgba(54, 162, 235, 0.7)',
+                        borderColor: 'rgba(54, 162, 235, 1)',
+                        borderWidth: 1
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            title: {
+                                display: true,
+                                text: 'Days'
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        
+        function renderVolumesChart(data) {
+            const ctx = document.getElementById('volumesChart').getContext('2d');
+            if (volumesChart) {
+                volumesChart.destroy();
+            }
+            
+            volumesChart = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: data.labels,
+                    datasets: [{
+                        label: 'Order Quantity',
+                        data: data.values,
+                        backgroundColor: 'rgba(75, 192, 192, 0.2)',
+                        borderColor: 'rgba(75, 192, 192, 1)',
+                        borderWidth: 2,
+                        fill: true
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            title: {
+                                display: true,
+                                text: 'Quantity'
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        
+        // Chat form submission
+        document.getElementById('chatForm').addEventListener('submit', function(e) {
+            e.preventDefault();
+            const query = document.getElementById('queryInput').value.trim();
+            if (!query) return;
+            
+            // Add user message to chat
+            addMessage(query, 'user');
+            
+            // Show typing indicator
+            addTypingIndicator();
+            
+            // Clear input
+            document.getElementById('queryInput').value = '';
+            
+            // Send request to server
+            fetch('/ask', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                },
+                body: new URLSearchParams({
+                    'query': query,
+                    'session_id': sessionId
+                })
+            })
+            .then(response => {
+                if (!response.ok) {
+                    throw new Error('Network response was not ok');
+                }
+                return response.json();
+            })
+            .then(data => {
+                // Remove typing indicator
+                removeTypingIndicator();
+                
+                // Add bot response
+                addMessage(data.answer, 'bot');
+                
+                // Update context
+                updateContext(data.context);
+                
+                // Scroll to bottom
+                scrollChatToBottom();
+            })
+            .catch(error => {
+                console.error('Error:', error);
+                removeTypingIndicator();
+                addMessage('Sorry, an error occurred. Please try again.', 'bot', true);
+                scrollChatToBottom();
+            });
+        });
+        
+        // Helper functions
+        function addMessage(content, sender, isError = false) {
+            const chatContainer = document.getElementById('chatContainer');
+            const messageDiv = document.createElement('div');
+            messageDiv.className = sender === 'user' ? 'user-message' : 'bot-message';
+            
+            if (isError) {
+                messageDiv.classList.add('text-danger');
+            }
+            
+            // Convert newlines to <br> and preserve other HTML
+            messageDiv.innerHTML = content.replace(/\n/g, '<br>');
+            chatContainer.appendChild(messageDiv);
+        }
+        
+        function addTypingIndicator() {
+            const chatContainer = document.getElementById('chatContainer');
+            const typingDiv = document.createElement('div');
+            typingDiv.id = 'typingIndicator';
+            typingDiv.className = 'typing-indicator bot-message';
+            typingDiv.textContent = 'Thinking...';
+            chatContainer.appendChild(typingDiv);
+            scrollChatToBottom();
+        }
+        
+        function removeTypingIndicator() {
+            const typingIndicator = document.getElementById('typingIndicator');
+            if (typingIndicator) {
+                typingIndicator.remove();
+            }
+        }
+        
+        function updateContext(contextItems) {
+            const contextBody = document.getElementById('contextBody');
+            contextBody.innerHTML = '';
+            
+            if (contextItems && contextItems.length > 0) {
+                contextItems.forEach(item => {
+                    const contextItem = document.createElement('div');
+                    contextItem.className = 'context-item';
+                    contextItem.textContent = item;
+                    contextBody.appendChild(contextItem);
+                });
+                
+                // Show context card if not already visible
+                document.getElementById('contextCard').style.display = 'block';
+            }
+        }
+        
+        function toggleContext() {
+            const contextBody = document.getElementById('contextBody');
+            if (contextBody.style.display === 'none') {
+                contextBody.style.display = 'block';
+            } else {
+                contextBody.style.display = 'none';
+            }
+        }
+        
+        function scrollChatToBottom() {
+            const chatContainer = document.getElementById('chatContainer');
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+        
+        function askSuggestedQuestion(element) {
+            const question = element.textContent;
+            document.getElementById('queryInput').value = question;
+            document.getElementById('chatForm').dispatchEvent(new Event('submit'));
+        }
+        
+        // Filter event listeners
+        document.getElementById('filterVendor').addEventListener('change', function() {
+            // Implement filter logic here or call backend
+            console.log('Filter by vendor:', this.value);
+        });
+        
+        document.getElementById('filterStatus').addEventListener('change', function() {
+            // Implement filter logic here or call backend
+            console.log('Filter by status:', this.value);
+        });
+    </script>
+</body>
+</html>
